@@ -1,11 +1,16 @@
 // 画布的双击与右键:双击节点 = 主动作(文件打开预览、文件夹进入),右键节点 = 节点菜单。
-// 单击(选中)与拖拽在 useGraphViewport 的指针状态机里处理;这里只接浏览器的 dblclick / contextmenu。
+// 拖拽与空白单击(取消选中)在 useGraphViewport 的指针状态机里处理;这里只接浏览器的 dblclick / contextmenu。
 import { useEffect, useRef } from 'react'
 import type { Transform } from './drawGraph'
 import type { ViewportDeps } from './useGraphViewport'
 import { hitTest, localPoint } from './graphHit'
 
-export function useGraphClicks(deps: ViewportDeps, transformRef: React.RefObject<Transform>): void {
+export function useGraphClicks(
+  deps: ViewportDeps,
+  transformRef: React.RefObject<Transform>,
+  /** 右键拖动已经平移过画面:这一次松手不弹节点菜单 */
+  rightPanMovedRef: React.RefObject<boolean>
+): void {
   const depsRef = useRef(deps)
   useEffect(() => {
     depsRef.current = deps
@@ -23,6 +28,12 @@ export function useGraphClicks(deps: ViewportDeps, transformRef: React.RefObject
       if (node) depsRef.current.onNodeDoubleClick(node)
     }
     const onContextMenu = (e: MouseEvent): void => {
+      // 右键拖动画面的松手:只关掉浏览器菜单,不当成对节点的右键
+      if (rightPanMovedRef.current) {
+        rightPanMovedRef.current = false
+        e.preventDefault()
+        return
+      }
       const node = nodeAt(e)
       if (!node) return
       e.preventDefault()
@@ -34,5 +45,5 @@ export function useGraphClicks(deps: ViewportDeps, transformRef: React.RefObject
       canvas.removeEventListener('dblclick', onDoubleClick)
       canvas.removeEventListener('contextmenu', onContextMenu)
     }
-  }, [canvasRef, transformRef])
+  }, [canvasRef, rightPanMovedRef, transformRef])
 }

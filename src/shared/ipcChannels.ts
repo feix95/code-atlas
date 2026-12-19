@@ -85,6 +85,34 @@ export const CH = {
   translateCancel: 'atlas:translate-cancel',
   /** 主进程 → 渲染层推送:翻译计划 / 逐块译文 / 完成 / 失败 */
   translateEvent: 'atlas:translate-event',
+  // AI Wiki(仓库百科)
+  wikiSettingsGet: 'atlas:wiki-settings-get',
+  wikiSaveLanguage: 'atlas:wiki-save-language',
+  wikiChooseLocation: 'atlas:wiki-choose-location',
+  wikiScanRoot: 'atlas:wiki-scan-root',
+  wikiProjectState: 'atlas:wiki-project-state',
+  /** 侧栏说明区块与图谱 AI 名称:按当前语种读整份页快照并重算过期 */
+  wikiPanelState: 'atlas:wiki-panel-state',
+  wikiStart: 'atlas:wiki-start',
+  wikiRunStatus: 'atlas:wiki-run-status',
+  wikiCancel: 'atlas:wiki-cancel',
+  wikiWallState: 'atlas:wiki-wall-state',
+  wikiWallStickersLoad: 'atlas:wiki-wall-stickers-load',
+  wikiWallStickersSave: 'atlas:wiki-wall-stickers-save',
+  wikiWallImageSave: 'atlas:wiki-wall-image-save',
+  wikiWallImageRead: 'atlas:wiki-wall-image-read',
+  wikiStartV2: 'atlas:wiki-start-v2',
+  /** 只规划主题目录,不写正文 */
+  wikiPlanCatalog: 'atlas:wiki-plan-catalog',
+  wikiRunStatusV2: 'atlas:wiki-run-status-v2',
+  wikiCancelV2: 'atlas:wiki-cancel-v2',
+  wikiCleanupAll: 'atlas:wiki-cleanup-all',
+  wikiCleanupProject: 'atlas:wiki-cleanup-project',
+  /** 主进程 → 渲染层推送:逐页进度与收场汇总 */
+  wikiEvent: 'atlas:wiki-event',
+  wikiOpenDoc: 'atlas:wiki-open-doc',
+  wikiRevealDoc: 'atlas:wiki-reveal-doc',
+  wikiOpenLocation: 'atlas:wiki-open-location',
   // 文件路径工具
   copyFilePath: 'atlas:copy-file-path',
   revealFilePath: 'atlas:reveal-file-path',

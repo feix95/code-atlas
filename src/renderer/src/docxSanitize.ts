@@ -125,6 +125,7 @@ export function sanitizeDocxHtml(html: string, doc: Document = document): string
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true
   })
+  if (!fragment) return null
   const box = doc.createElement('div')
   box.append(fragment)
   finishDocxDom(box)

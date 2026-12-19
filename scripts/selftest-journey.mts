@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -8,6 +8,8 @@ import { _electron } from 'playwright'
 import { buildSampleDocx } from './docx-fixture.mts'
 import { checkDocOutline, writeOutlineFixtures } from './journey-outline.mts'
 import { checkLargeDocx, writeLargeDocx } from './journey-docx-large.mts'
+import { startWikiMockServer } from './journey-wiki.mts'
+import { languageDir, readWikiState } from '../src/wiki/wikiStore.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // 测试产物不写仓库: 默认系统临时目录, AI 验收时用 CODE_ATLAS_TMP 指到共享 tmp。
@@ -15,6 +17,38 @@ const tempRoot = process.env.CODE_ATLAS_TMP ?? tmpdir()
 const base = join(tempRoot, 'code-atlas-journey')
 await mkdir(base, { recursive: true })
 const run = await mkdtemp(join(base, 'run-'))
+
+const pathExists = (path: string): Promise<boolean> =>
+  access(path).then(
+    () => true,
+    () => false
+  )
+
+async function listMarkdown(dir: string): Promise<string[]> {
+  return readdir(dir, { recursive: true }).then(
+    (entries) => entries.filter((entry) => entry.endsWith('.md')).sort(),
+    () => [] as string[]
+  )
+}
+
+async function waitUntil(
+  check: () => boolean | Promise<boolean>,
+  timeoutMs = 15_000
+): Promise<void> {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    if (await check()) return
+    await new Promise((done) => setTimeout(done, 50))
+  }
+  throw new Error('journey wait timed out')
+}
+
+async function readLedger(projectDir: string) {
+  const read = await readWikiState(projectDir)
+  if (read.status !== 'ok') throw new Error(`Wiki ledger is ${read.status}`)
+  return read.state
+}
+
 for (const name of [
   'profile',
   'session',
@@ -71,6 +105,8 @@ for (const lib of ['lib1', 'lib2', 'lib3']) {
 }
 const main = join(root, 'out/main/index.js')
 assert.ok(existsSync(main), 'Run npm run build before test:journey')
+// Wiki 生成要真使唤模型:本机回环替身应答,外网仍一律拦下并计数
+const wikiServer = await startWikiMockServer()
 const bootstrap = join(run, 'bootstrap.cjs')
 await writeFile(
   bootstrap,
@@ -86,9 +122,25 @@ cp.execFile = function(file, ...args) {
   if (/taskkill(?:\\.exe)?$/i.test(file)) throw new Error('Journey forbids process termination')
   return originalExec.call(this, file, ...args)
 }
-globalThis.fetch = async () => { throw new Error('Journey forbids network requests') }
+const state = globalThis.__journey = { configured:false, calls:{}, partial:false, holdGraph:false, releases:[], externalFetches:0 }
+const realFetch = globalThis.fetch.bind(globalThis)
+const isLoopback = (input) => {
+  try {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input && typeof input.url === 'string' ? input.url : ''
+    const host = new URL(url).hostname
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
+  } catch {
+    return false
+  }
+}
+globalThis.fetch = async (input, init) => {
+  if (!isLoopback(input)) {
+    state.externalFetches += 1
+    throw new Error('Journey forbids external network requests')
+  }
+  return realFetch(input, init)
+}
 net.fetch = globalThis.fetch
-const state = globalThis.__journey = { configured:false, calls:{}, partial:false, holdGraph:false, releases:[] }
 const originalHandle = ipcMain.handle.bind(ipcMain)
 ipcMain.handle = (channel, handler) => originalHandle(channel, async (event, ...args) => {
   state.calls[channel] = (state.calls[channel] || 0) + 1
@@ -148,6 +200,36 @@ try {
       )
     }, channel)
   const shot = (name: string) => page.screenshot({ path: join(run, 'shots', `${name}.png`) })
+  /** 读屏清单聚焦某节点后,画布上强调色最密的一点即节点圆心(连线只有一两像素宽) */
+  const canvasFocusPoint = () =>
+    page.evaluate(() => {
+      const c = document.querySelector<HTMLCanvasElement>('.graph-canvas')
+      const ctx = c?.getContext('2d')
+      if (!c || !ctx) return null
+      const probe = document.createElement('canvas').getContext('2d')
+      if (!probe) return null
+      probe.fillStyle = getComputedStyle(c).getPropertyValue('--graph-focus').trim()
+      probe.fillRect(0, 0, 1, 1)
+      const [fr, fg, fb] = probe.getImageData(0, 0, 1, 1).data
+      const { data, width, height } = ctx.getImageData(0, 0, c.width, c.height)
+      const isFocus = (x: number, y: number): boolean => {
+        const i = (y * width + x) * 4
+        return Math.abs(data[i] - fr) + Math.abs(data[i + 1] - fg) + Math.abs(data[i + 2] - fb) < 24
+      }
+      let best = { x: -1, y: -1, n: 0 }
+      for (let y = 4; y < height - 4; y += 2) {
+        for (let x = 4; x < width - 4; x += 2) {
+          if (!isFocus(x, y)) continue
+          let n = 0
+          for (let dy = -4; dy <= 4; dy += 2)
+            for (let dx = -4; dx <= 4; dx += 2) n += isFocus(x + dx, y + dy) ? 1 : 0
+          if (n > best.n) best = { x, y, n }
+        }
+      }
+      const rect = c.getBoundingClientRect()
+      const scale = c.width / rect.width
+      return best.n >= 20 ? { x: rect.left + best.x / scale, y: rect.top + best.y / scale } : null
+    })
   /** 截一块区域量「墨迹」宽度:按列看明暗差,有字的列对比高、纯底色列没有(明暗主题通用) */
   const inkWidth = async (clip: { x: number; y: number; width: number; height: number }) => {
     const png = await page.screenshot({ clip })
@@ -1626,12 +1708,25 @@ try {
   await open(join(run, 'empty'))
   // 空目录 = 一个签都没开:空签板顶上(开工作区不再自动开签)
   await home()
-  // 关系图谱划分(P1):进入 app 层 -> 画出模块轮廓 -> 单击节点开侧栏(所属模块、模块文件)
-  // -> Esc 收起 -> 双击打开预览 -> 「模块着色」关闭后轮廓消失、再开恢复
+  // 关系图谱划分(P1):进入 app 层 -> 画出模块轮廓 -> 悬停节点开侧栏(所属模块、模块文件)
+  // -> 离开画布浮窗不消失 -> Esc 收起 -> 双击打开预览 -> 「模块着色」关闭后轮廓消失、再开恢复
   await open(join(run, 'graphdemo'))
   await page.getByRole('button', { name: '关系图谱', exact: true }).click()
   await page.locator('.graph-canvas[data-graph-dir=""]').waitFor()
   await page.waitForFunction(() => !document.querySelector('.graph-status'))
+  // 回归:搜索框里按 Backspace 只删字符,不能触发图谱的「返回上一层」
+  await page.locator('.graph-view').focus()
+  await page.keyboard.press('Control+f')
+  const graphSearchInput = page.getByRole('combobox', { name: '搜索图谱' })
+  await graphSearchInput.fill('a.ts')
+  await graphSearchInput.press('Backspace')
+  assert.equal(
+    await graphSearchInput.inputValue(),
+    'a.t',
+    'Backspace inside the graph search must edit text instead of navigating up'
+  )
+  await page.getByRole('button', { name: '清除搜索', exact: true }).click()
+  assert.equal(await graphSearchInput.inputValue(), '', 'clear button must empty the query')
   await page.getByRole('button', { name: /^文件夹 app/ }).focus()
   await page.keyboard.press('Enter')
   await page.locator('.graph-canvas[data-graph-dir="app"]').waitFor()
@@ -1647,48 +1742,63 @@ try {
   // 读屏清单聚焦 c.ts -> 画布把它画成强调色;找强调色最密的一点即节点圆心(连线只有一两像素宽)
   await page.getByRole('button', { name: /^文件 c\.ts/ }).focus()
   await page.waitForTimeout(400)
-  const hit = await page.evaluate(() => {
-    const c = document.querySelector<HTMLCanvasElement>('.graph-canvas')
-    const ctx = c?.getContext('2d')
-    if (!c || !ctx) return null
-    const probe = document.createElement('canvas').getContext('2d')
-    if (!probe) return null
-    probe.fillStyle = getComputedStyle(c).getPropertyValue('--graph-focus').trim()
-    probe.fillRect(0, 0, 1, 1)
-    const [fr, fg, fb] = probe.getImageData(0, 0, 1, 1).data
-    const { data, width, height } = ctx.getImageData(0, 0, c.width, c.height)
-    const isFocus = (x: number, y: number): boolean => {
-      const i = (y * width + x) * 4
-      return Math.abs(data[i] - fr) + Math.abs(data[i + 1] - fg) + Math.abs(data[i + 2] - fb) < 24
-    }
-    let best = { x: -1, y: -1, n: 0 }
-    for (let y = 4; y < height - 4; y += 2) {
-      for (let x = 4; x < width - 4; x += 2) {
-        if (!isFocus(x, y)) continue
-        let n = 0
-        for (let dy = -4; dy <= 4; dy += 2)
-          for (let dx = -4; dx <= 4; dx += 2) n += isFocus(x + dx, y + dy) ? 1 : 0
-        if (n > best.n) best = { x, y, n }
-      }
-    }
-    const rect = c.getBoundingClientRect()
-    const scale = c.width / rect.width
-    return best.n >= 20 ? { x: rect.left + best.x / scale, y: rect.top + best.y / scale } : null
-  })
+  const hit = await canvasFocusPoint()
   assert.ok(hit, 'focused node must be painted in the focus color on the canvas')
   await page.locator('.graph-view').focus()
   await page.waitForTimeout(300)
-  await page.mouse.click(hit.x, hit.y)
+  // 悬停即弹详情浮窗,点一下不再开
+  await page.mouse.move(hit.x, hit.y)
   const panel = page.getByRole('complementary', { name: '节点详情' })
   await panel.waitFor()
   assert.equal(
     await panel.locator('.graph-panel-title').innerText(),
     'c.ts',
-    'single click selects'
+    'hovering a node opens its detail panel'
   )
   assert.ok((await panel.innerText()).includes('所属模块'), 'side panel must show the module')
   assert.ok((await panel.innerText()).includes('style.css'), 'side panel must list attached styles')
+  assert.equal(
+    await panel
+      .locator('.graph-chip-name')
+      .first()
+      .evaluate((el) => getComputedStyle(el).whiteSpace),
+    'nowrap',
+    'module names must stay on one line instead of wrapping'
+  )
+  assert.equal(
+    await panel.locator('[title], [data-tip]').count(),
+    0,
+    'node detail must not show hover tooltips'
+  )
   await shot('graph-modules')
+  // 停靠左栏:文件树与详情之间的分割线要能把详情拖高(停靠槽 display:contents,别把可分配高度量成 0)
+  await panel.getByRole('button', { name: '把节点详情停靠到左侧文件树下方' }).click()
+  const dockedDetail = page.locator('.sidebar-dock[aria-label="节点详情"]')
+  await dockedDetail.waitFor()
+  assert.equal(
+    await dockedDetail.locator('[title], [data-tip]').count(),
+    0,
+    'docked detail must not show hover tooltips'
+  )
+  const dockedAuto = (await dockedDetail.boundingBox())?.height ?? 0
+  const dockSashBox = await page.locator('.sidebar-dock-sash').boundingBox()
+  assert.ok(dockedAuto > 0, 'docked detail must have a measurable height')
+  assert.ok(dockSashBox, 'docked detail must have a divider')
+  const sashX = dockSashBox.x + dockSashBox.width / 2
+  const sashY = dockSashBox.y + dockSashBox.height / 2
+  await page.mouse.move(sashX, sashY)
+  await page.mouse.down()
+  await page.mouse.move(sashX, sashY - 60, { steps: 8 })
+  await page.mouse.up()
+  const dockedTaller = (await dockedDetail.boundingBox())?.height ?? 0
+  assert.ok(dockedTaller > dockedAuto + 40, 'dragging the divider grows the docked detail')
+  await page.locator('.sidebar-dock-sash').dblclick()
+  await page.locator('.sidebar-dock-undock').click()
+  await panel.waitFor()
+  // 指针离开画布浮窗不跟着收:留到点空白或 Esc
+  await page.mouse.move(5, 5)
+  await page.waitForTimeout(700)
+  assert.ok(await panel.isVisible(), 'detail panel must stay after the pointer leaves the canvas')
   await page.keyboard.press('Escape')
   await panel.waitFor({ state: 'detached' })
   await page.mouse.dblclick(hit.x, hit.y)
@@ -1709,6 +1819,346 @@ try {
   await page.waitForFunction(
     () => Number(document.querySelector('.graph-canvas')?.getAttribute('data-graph-hulls')) > 0
   )
+  // 关系图谱层级(P2):回到根层 -> 双击 app 原地展开(不进入)-> 子文件在清单里标出所在容器
+  // -> Ctrl+滚轮在圈里收起 -> 「展开两级」按深度与上限展开 -> 「全部收起」
+  await page.locator('.graph-view').focus()
+  await page.keyboard.press('Backspace')
+  await page.locator('.graph-canvas[data-graph-dir=""]').waitFor()
+  // 等层级淡入结束再取色:淡入中的强调色混着底色,探针认不出
+  await page.waitForTimeout(1_200)
+  await page.getByRole('button', { name: /^文件夹 app/ }).focus()
+  await page.waitForTimeout(600)
+  const appPoint = await canvasFocusPoint()
+  assert.ok(appPoint, 'root app folder must be painted in the focus color')
+  // 双击现在是进入文件夹;原地展开走 Ctrl+上滚
+  await page.mouse.move(appPoint.x, appPoint.y)
+  await page.keyboard.down('Control')
+  await page.mouse.wheel(0, -120)
+  await page.keyboard.up('Control')
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.graph-canvas')?.getAttribute('data-graph-dir') === '' &&
+      document.querySelector('.graph-canvas')?.getAttribute('data-graph-expanded') === '1',
+    undefined,
+    { timeout: 5_000 }
+  )
+  assert.match(
+    (await page.getByRole('button', { name: /^文件 a\.ts\(.+?\),在文件夹 app 内/ }).innerText()) ??
+      '',
+    /属于模块 app · /,
+    'expanded folder keeps its level and annotates children with their container'
+  )
+  // 展开前指针停在文件夹上,详情浮窗按规则已弹;先收起,下面才测「圈内空白不弹详情」
+  await page.keyboard.press('Escape')
+  await panel.waitFor({ state: 'detached' })
+  await shot('graph-levels')
+  // 等布局稳定:测出每个子项圆心,从子项质心附近挑一个离子项最远的空白点,稍后用它收圈
+  await page.waitForTimeout(2_500)
+  const childPoints: Array<{ x: number; y: number }> = []
+  for (const name of ['a', 'b', 'c', 'd', 'style']) {
+    await page
+      .getByRole('button', {
+        name: new RegExp(`^文件 ${name}\\.(?:ts|css)\\(.+?\\),在文件夹 app 内`)
+      })
+      .focus()
+    await page.waitForTimeout(300)
+    const point = await canvasFocusPoint()
+    if (point) childPoints.push(point)
+  }
+  assert.equal(childPoints.length, 5, 'all five expanded children must be probeable')
+  const distance = (a: { x: number; y: number }, b: { x: number; y: number }): number =>
+    Math.hypot(a.x - b.x, a.y - b.y)
+  // 展开容器只是背景:子项质心近似容器中心,在附近挑离所有子项最远的点
+  const centroid = {
+    x: childPoints.reduce((sum, p) => sum + p.x, 0) / childPoints.length,
+    y: childPoints.reduce((sum, p) => sum + p.y, 0) / childPoints.length
+  }
+  const clearanceOf = (p: { x: number; y: number }): number =>
+    Math.min(...childPoints.map((child) => distance(child, p)))
+  const candidates: Array<{ x: number; y: number }> = []
+  for (let step = 0; step < 16; step++) {
+    const angle = (step / 16) * Math.PI * 2
+    for (let f = 0; f <= 12; f += 3) {
+      candidates.push({
+        x: centroid.x + Math.cos(angle) * f,
+        y: centroid.y + Math.sin(angle) * f
+      })
+    }
+  }
+  candidates.sort((a, b) => clearanceOf(b) - clearanceOf(a))
+  const collapsePoint = candidates[0]
+  assert.ok(
+    clearanceOf(collapsePoint) > 12,
+    `container blank spot too close to a child (${clearanceOf(collapsePoint).toFixed(1)}px)`
+  )
+  // 圆圈空白处悬停按空白处理:不高亮圆本身,也不弹详情
+  await page.mouse.move(collapsePoint.x, collapsePoint.y)
+  await page.waitForTimeout(600)
+  assert.equal(
+    await panel.count(),
+    0,
+    'hovering a container blank spot must not open a detail panel'
+  )
+  // 换节点只在内容更宽时放宽:两个内容等宽的子文件之间切,浮窗宽度应保持一致
+  await page.mouse.move(childPoints[0].x, childPoints[0].y)
+  await page.waitForFunction(
+    () => document.querySelector('.graph-panel-title')?.textContent === 'a.ts',
+    undefined,
+    { timeout: 5_000 }
+  )
+  const firstWidth = (await panel.boundingBox())?.width ?? 0
+  await page.mouse.move(childPoints[1].x, childPoints[1].y)
+  await page.waitForFunction(
+    () => document.querySelector('.graph-panel-title')?.textContent === 'b.ts',
+    undefined,
+    { timeout: 5_000 }
+  )
+  const secondWidth = (await panel.boundingBox())?.width ?? 0
+  assert.ok(
+    firstWidth > 0 && Math.abs(firstWidth - secondWidth) <= 1,
+    'switching nodes must not resize the detail panel'
+  )
+  await page.keyboard.press('Escape')
+  await panel.waitFor({ state: 'detached' })
+  // 双击已改为进入文件夹,收起走 Ctrl+下滚:圈里任何落点都收起所在的圈
+  await page.mouse.move(1240, 70)
+  await page.waitForTimeout(400)
+  await page.mouse.move(collapsePoint.x, collapsePoint.y)
+  await page.keyboard.down('Control')
+  await page.mouse.wheel(0, 120)
+  await page.keyboard.up('Control')
+  await page.waitForFunction(
+    () => document.querySelector('.graph-canvas')?.getAttribute('data-graph-expanded') === '0',
+    undefined,
+    { timeout: 5_000 }
+  )
+  assert.equal(
+    await page.getByRole('button', { name: /^文件 a\.ts/ }).count(),
+    0,
+    'collapsing removes the children from the node list'
+  )
+  await page.keyboard.press('Escape')
+  const expandTwo = page.getByRole('button', { name: '展开两级', exact: true })
+  await expandTwo.click()
+  await page.waitForFunction(
+    () => document.querySelector('.graph-canvas')?.getAttribute('data-graph-expanded') === '4'
+  )
+  assert.ok(
+    (await page.locator('.graph-a11y button').count()) <= 150,
+    'two-level expansion stays under the node cap'
+  )
+  await page.getByRole('button', { name: '全部收起', exact: true }).click()
+  await page.waitForFunction(
+    () => document.querySelector('.graph-canvas')?.getAttribute('data-graph-expanded') === '0'
+  )
+  await page.getByRole('button', { name: '关闭 关系图谱', exact: true }).click()
+  await page.locator('.graph-view').waitFor({ state: 'detached' })
+  // 仓库 Wiki(P3):临时根目录 -> 选语种 -> 逐页生成 -> 进度页 -> 重开读盘
+  // -> 改一个文件只重生成一页 -> 清理回到未生成。模型走本机回环替身,外网请求必须为 0。
+  const wikiRoot = join(run, 'wiki')
+  const wikiProject = join(run, 'graphdemo')
+  await mkdir(wikiRoot, { recursive: true })
+  await writeFile(
+    join(run, 'profile/ai-config.json'),
+    JSON.stringify(
+      {
+        provider: 'lmstudio',
+        lmstudio: { baseUrl: wikiServer.baseUrl, model: 'test-only', apiKey: '' },
+        webLookup: false
+      },
+      null,
+      2
+    )
+  )
+  await writeFile(
+    join(run, 'profile/wiki-settings.json'),
+    JSON.stringify({ location: wikiRoot, language: 'zh-CN', hasChosenLocation: true }, null, 2)
+  )
+  await page.getByRole('button', { name: '关系图谱', exact: true }).click()
+  await page.locator('.graph-canvas[data-graph-dir=""]').waitFor()
+  await page.waitForFunction(() => !document.querySelector('.graph-status'))
+
+  await page.getByRole('button', { name: '生成 Wiki', exact: true }).click()
+  const generateDialog = page.getByRole('dialog', { name: '生成仓库 Wiki' })
+  await generateDialog.waitFor()
+  await generateDialog.getByRole('combobox', { name: 'Wiki 语种' }).selectOption('en')
+  const startButton = generateDialog.getByRole('button', { name: '开始生成', exact: true })
+  await waitUntil(() => startButton.isEnabled(), 20_000)
+  await startButton.click()
+
+  await page.locator('.wiki-page').waitFor()
+  const pageCount = await page.locator('.wiki-row').count()
+  assert.ok(pageCount > 0, 'wiki must plan at least one page')
+  await page
+    .locator('.wiki-notices')
+    .getByText(/本轮结束:完成 \d+ 篇/)
+    .waitFor({ timeout: 60_000 })
+  assert.equal(
+    await page.locator('.wiki-row.is-failed, .wiki-row.is-missing, .wiki-row.is-stale').count(),
+    0,
+    'the first wiki run must finish every page'
+  )
+  assert.equal(wikiServer.chats.length, pageCount, 'each wiki page gets exactly one model request')
+
+  const stateAfterRun = (await page.evaluate(
+    (root) => window.atlas.wiki.projectState(root),
+    wikiProject
+  )) as {
+    ok: boolean
+    projectDir?: string
+    languages?: Array<{ code: string; pages: Array<{ status: string; exists: boolean }> }>
+  }
+  assert.equal(stateAfterRun.ok, true, 'wiki project state must load')
+  const englishState = stateAfterRun.languages?.find((item) => item.code === 'en')
+  assert.ok(englishState, 'the english wiki must be recorded')
+  assert.equal(englishState.pages.length, pageCount)
+  assert.ok(
+    englishState.pages.every((item) => item.status === 'done' && item.exists),
+    'every wiki record must be done and present on disk'
+  )
+  const projectDir = stateAfterRun.projectDir ?? ''
+  assert.ok(projectDir !== '', 'wiki project dir must be known')
+  const firstLedger = await readLedger(projectDir)
+  assert.equal(Object.keys(firstLedger.languages.en.pages).length, pageCount)
+  const firstMarkdown = await listMarkdown(languageDir(projectDir, 'en'))
+  assert.equal(firstMarkdown.length, pageCount + 1, 'one markdown per page plus the README index')
+  const indexText = await readFile(join(languageDir(projectDir, 'en'), 'README.md'), 'utf8')
+  assert.ok(
+    indexText.includes('# Repository Wiki'),
+    'README index is generated in the chosen language'
+  )
+  assert.equal(
+    indexText.split('\n').filter((line) => line.startsWith('- [')).length,
+    pageCount,
+    'README index links every page'
+  )
+
+  // 重开应用:进度页只读盘,不再请求模型
+  await page.reload()
+  await page.locator('.sidebar-footer').waitFor()
+  if ((await page.locator('.graph-view').count()) === 0) {
+    await page.getByRole('button', { name: '关系图谱', exact: true }).click()
+  }
+  await page.locator('.graph-view').waitFor()
+  await page.getByRole('button', { name: 'Wiki 进度', exact: true }).click()
+  await page.locator('.wiki-page').waitFor()
+  await page.waitForFunction(
+    (expected) => {
+      const text = document.querySelector('.wiki-counts')?.textContent ?? ''
+      return text.includes(`已完成 ${expected} / ${expected}`) && !text.includes('进行中')
+    },
+    pageCount,
+    { timeout: 30_000 }
+  )
+  assert.equal(wikiServer.chats.length, pageCount, 'reopening the app must not re-request any page')
+  assert.match(
+    (await page.locator('.wiki-head small').innerText()) ?? '',
+    new RegExp(`${pageCount} 篇记账`),
+    'the progress page reads the ledger back from disk'
+  )
+
+  // 改一个文件:刷新事实缓存后再生成,只有它所在的那一页重写
+  const beforeChats = wikiServer.chats.length
+  const beforeTimes = new Map(
+    Object.entries(firstLedger.languages.en.pages).map(([id, record]) => [id, record.generatedAt])
+  )
+  await writeFile(
+    join(wikiProject, 'app/c.ts'),
+    "// changed for wiki cache test\nimport { d } from './d'\nexport const c = d + 1\n"
+  )
+  await page.evaluate((root) => window.atlas.depGraph(root), wikiProject)
+  await page.getByRole('button', { name: '关系图谱', exact: true }).click()
+  await page.locator('.graph-view').waitFor()
+  await page.getByRole('button', { name: '生成 Wiki', exact: true }).click()
+  const secondDialog = page.getByRole('dialog', { name: '生成仓库 Wiki' })
+  await secondDialog.waitFor()
+  assert.equal(
+    await secondDialog.getByRole('combobox', { name: 'Wiki 语种' }).inputValue(),
+    'en',
+    'the chosen language is remembered'
+  )
+  const secondStart = secondDialog.getByRole('button', { name: '开始生成', exact: true })
+  await waitUntil(() => secondStart.isEnabled(), 20_000)
+  await secondStart.click()
+  // 进度页可能在本轮瞬时完成后才重新挂载,「本轮结束」提示会错过;以记账与请求数为准
+  await waitUntil(async () => {
+    const current = await readLedger(projectDir)
+    const changed = Object.entries(current.languages.en.pages).filter(
+      ([id, record]) => beforeTimes.get(id) !== record.generatedAt
+    )
+    return changed.length === 1 && wikiServer.chats.length === beforeChats + 1
+  }, 60_000)
+  assert.equal(wikiServer.chats.length, beforeChats + 1, 'only the changed page is requested again')
+  const secondLedger = await readLedger(projectDir)
+  const changedPages = Object.entries(secondLedger.languages.en.pages).filter(
+    ([id, record]) => beforeTimes.get(id) !== record.generatedAt
+  )
+  assert.equal(changedPages.length, 1, 'exactly one page gets a new generation time')
+  assert.ok(
+    Object.values(secondLedger.languages.en.pages).every((record) => record.status === 'done'),
+    'regenerated wiki records stay done'
+  )
+  assert.deepEqual(
+    await listMarkdown(languageDir(projectDir, 'en')),
+    firstMarkdown,
+    'regeneration must not add or remove documents'
+  )
+
+  // 清理:只走记账,回到未生成
+  await page.getByRole('button', { name: /AI 状态/ }).click()
+  await page
+    .locator('.ai-status-pop')
+    .getByRole('button', { name: /^(设置 AI|AI 设置)$/ })
+    .click()
+  await page.locator('.cfg-page').waitFor()
+  const cleanupButton = page.getByRole('button', { name: '一键清理', exact: true })
+  await cleanupButton.waitFor()
+  await waitUntil(() => cleanupButton.isEnabled(), 20_000)
+  await cleanupButton.click()
+  const cleanupDialog = page.getByRole('dialog', { name: '清理全部 Wiki' })
+  await cleanupDialog.waitFor()
+  await cleanupDialog.getByRole('button', { name: '清理', exact: true }).click()
+  await page
+    .locator('.settings-wiki-notices')
+    .getByText(/已清理 \d+ 个项目/)
+    .waitFor({ timeout: 30_000 })
+  assert.equal(
+    await pathExists(wikiRoot),
+    false,
+    'cleanup removes the wiki root once only the marker is left'
+  )
+  assert.equal(
+    await pathExists(languageDir(projectDir, 'en')),
+    false,
+    'cleanup removes generated docs'
+  )
+  assert.equal(
+    await pathExists(join(projectDir, '.codeatlas/state.json')),
+    false,
+    'cleanup removes the ledger'
+  )
+  await page.getByRole('button', { name: '关闭 设置', exact: true }).click()
+
+  await page.getByRole('button', { name: '关系图谱', exact: true }).click()
+  await page.locator('.graph-view').waitFor()
+  await page.getByRole('button', { name: 'Wiki 进度', exact: true }).click()
+  await page.locator('.wiki-page').waitFor()
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await page.waitForFunction(
+    (expected) => {
+      const counts = document.querySelector('.wiki-counts')?.textContent ?? ''
+      const statuses = [...document.querySelectorAll('.wiki-row-status')]
+      return (
+        counts.includes(`已完成 0 / ${expected}`) &&
+        statuses.length === expected &&
+        statuses.every((node) => node.textContent?.trim() === '未生成')
+      )
+    },
+    pageCount,
+    { timeout: 30_000 }
+  )
+  await shot('wiki-cleaned')
+  await page.getByRole('button', { name: '关闭 仓库 Wiki', exact: true }).click()
   await page.getByRole('button', { name: '关闭 关系图谱', exact: true }).click()
   await page.locator('.graph-view').waitFor({ state: 'detached' })
   await control({ partial: true })
@@ -1805,6 +2255,15 @@ try {
     document.documentElement.dataset.theme = 'dark'
   })
   await shot('file-dark')
+  assert.equal(
+    await electron.evaluate(
+      () =>
+        (globalThis as typeof globalThis & { __journey: { externalFetches: number } }).__journey
+          .externalFetches
+    ),
+    0,
+    'the whole journey must not reach the external network'
+  )
   assert.deepEqual(errors, [], 'Renderer must not report errors')
   console.log(
     'Journey passed: real scanning/reading/navigation/setup/recovery, mocked delayed and stale graph.'
@@ -1812,4 +2271,5 @@ try {
   console.log(`Local screenshots: ${join(run, 'shots')}`)
 } finally {
   await electron.close()
+  await wikiServer.close()
 }

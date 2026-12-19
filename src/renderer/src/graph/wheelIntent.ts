@@ -1,7 +1,8 @@
-// 滚轮手势的意图判定:空白处滚轮 = 缩放;在节点上停稳后滚轮 = 切换悬停看法;按住 Ctrl 滚轮 = 进出层级
-// (触控板双指捏合也以 Ctrl+滚轮的形式到达)。一串连续的滚轮事件算一个手势,整个手势保持开头判定的动作,
-// 滚着滚着划过节点也不会从缩放变成切看法。纯函数,不依赖 DOM。
+// 滚轮手势的意图判定:空白处普通滚轮 = 缩放;在节点上停稳后普通滚轮 = 切换悬停看法;
+// 按住 Ctrl 滚轮 = 层级(上滚展开二级 / 进入文件夹,下滚返回上一层或收起二级;触控板双指捏合也以 Ctrl+滚轮的形式到达)。
+// 一串连续的滚轮事件算一个手势,整个手势保持开头判定的动作,滚着滚着划过节点也不会从缩放变成切看法。纯函数,不依赖 DOM。
 import { GRAPH_WHEEL } from './graphConfig.ts'
+import type { SimNode } from './useForceLayout.ts'
 
 export type WheelAction = 'zoom' | 'mode' | 'level'
 
@@ -58,4 +59,48 @@ export function takeSteps(
   const acc = g.acc + deltaPx
   const steps = Math.trunc(acc / GRAPH_WHEEL.modeStepPx)
   return { gesture: { ...g, acc: acc - steps * GRAPH_WHEEL.modeStepPx }, steps }
+}
+
+/** Ctrl+滚轮落点:container = 已展开的文件夹(圆圈本身),door = 只能进入的节点(外部文件夹、「其余 N 项」) */
+export type LevelWheelTarget = 'blank' | 'folder' | 'container' | 'door' | 'file'
+
+/** 悬停节点换算成落点:本地文件夹可原地展开,外部文件夹与「其余 N 项」只能进入 */
+export function wheelTargetOf(node: SimNode | null): LevelWheelTarget {
+  if (!node) return 'blank'
+  const data = node.data
+  if (data.kind === 'folder') return data.isContainer ? 'container' : 'folder'
+  if (data.kind === 'overflow' || (data.kind === 'external' && data.target === 'folder')) {
+    return 'door'
+  }
+  return 'file'
+}
+
+export type LevelWheelAction =
+  | { kind: 'expandAll' }
+  | { kind: 'collapseAll' }
+  | { kind: 'collapseContainer'; id: string }
+  | { kind: 'expandFolder' }
+  | { kind: 'enter' }
+  | { kind: 'leave' }
+  | { kind: 'none' }
+
+/**
+ * Ctrl+滚轮的动作。往下滚 = 退一层:先退出指针所在的圈(含圈里的文件),
+ * 不在任何圈里才返回上一层;已在根层且不在圈里则全部收起。
+ * 往上滚 = 原地展开:空白处展开二级,没展开的文件夹展开自己;已经展开的圈不再动作。
+ */
+export function levelWheelAction(
+  target: LevelWheelTarget,
+  steps: number,
+  hasParent: boolean,
+  containerId: string | null
+): LevelWheelAction {
+  if (steps > 0) {
+    if (containerId !== null) return { kind: 'collapseContainer', id: containerId }
+    if (hasParent) return { kind: 'leave' }
+    return { kind: 'collapseAll' }
+  }
+  if (target === 'blank') return { kind: 'expandAll' }
+  if (target === 'door') return { kind: 'enter' }
+  return target === 'folder' ? { kind: 'expandFolder' } : { kind: 'none' }
 }

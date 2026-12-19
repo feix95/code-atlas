@@ -1,0 +1,241 @@
+/* Wiki 卡片墙(线索桌):图谱画布内的语义图层 —— 顶部条、进度下拉、点阵纸桌面、成团的卡片、右侧详情面板。
+   通用间距与字号走全局 token;桌面专用的纸色、线绳、图钉、印章颜色收在 .wiki-wall 上的 --board-* 变量里,
+   亮暗两套各写一份。桌面与线绳在 wiki-wall-board.css,卡面在 wiki-wall-card.css。 */
+
+.wiki-wall {
+  --board-bg: #f3efe6;
+  --board-dot: rgba(70, 55, 35, 0.2);
+  --board-vignette: rgba(120, 95, 60, 0.1);
+  --board-paper: #fffdf8;
+  --board-paper-edge: rgba(60, 45, 25, 0.14);
+  --board-ink: #2b2620;
+  --board-ink-2: #6d6457;
+  --board-ink-3: #a39a8c;
+  --board-folder: #e2c48a;
+  --board-folder-tab: #cfae6f;
+  --board-index-rule: rgba(70, 120, 190, 0.18);
+  --board-index-top: #d9534f;
+  --board-string: #c0392b;
+  --board-thread: rgba(70, 55, 35, 0.35);
+  --board-pin: #d63a2f;
+  --board-pin-dark: #7a1a14;
+  --board-pin-head: #3b7bd6;
+  --board-pin-head-dark: #163a72;
+  --board-shadow: 0 1px 1px rgba(60, 40, 20, 0.1), 0 6px 14px -4px rgba(60, 40, 20, 0.22);
+  --board-shadow-lift: 0 2px 3px rgba(60, 40, 20, 0.12), 0 22px 38px -10px rgba(60, 40, 20, 0.38);
+  --board-tape: rgba(240, 226, 170, 0.85);
+  --board-tape-ink: #6b5a2a;
+  --board-stamp-ok: #2e8b57;
+  --board-stamp-bad: #c0392b;
+  --board-stale-tape: rgba(255, 206, 64, 0.88);
+  --board-stale-ink: #5a4300;
+  --board-noise-blend: multiply;
+  --board-noise-opacity: 0.35;
+  --board-chrome: color-mix(in srgb, var(--board-paper) 90%, transparent);
+}
+
+:root[data-theme='dark'] .wiki-wall {
+  --board-bg: #1c1f25;
+  --board-dot: rgba(255, 255, 255, 0.09);
+  --board-vignette: rgba(0, 0, 0, 0.35);
+  --board-paper: #2a2e36;
+  --board-paper-edge: rgba(255, 255, 255, 0.07);
+  --board-ink: #ece6da;
+  --board-ink-2: #a9a294;
+  --board-ink-3: #6f6a62;
+  --board-folder: #6a5434;
+  --board-folder-tab: #56432a;
+  --board-index-rule: rgba(120, 170, 240, 0.12);
+  --board-index-top: #e0645d;
+  --board-string: #e0574a;
+  --board-thread: rgba(255, 255, 255, 0.22);
+  --board-pin: #e8574b;
+  --board-pin-dark: #6e1a14;
+  --board-pin-head: #4a8be0;
+  --board-pin-head-dark: #183a6a;
+  --board-shadow: 0 1px 1px rgba(0, 0, 0, 0.35), 0 8px 18px -6px rgba(0, 0, 0, 0.6);
+  --board-shadow-lift: 0 2px 3px rgba(0, 0, 0, 0.4), 0 26px 40px -10px rgba(0, 0, 0, 0.75);
+  --board-tape: rgba(200, 185, 130, 0.38);
+  --board-tape-ink: #e6d9a8;
+  --board-stamp-ok: #5cc489;
+  --board-stamp-bad: #ff6b5e;
+  --board-stale-tape: rgba(230, 180, 40, 0.6);
+  --board-stale-ink: #fff3c4;
+  --board-noise-blend: screen;
+  --board-noise-opacity: 0.25;
+}
+
+.wiki-wall {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  background: var(--board-bg);
+  color: var(--board-ink);
+}
+
+.wiki-wall-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--board-paper-edge);
+  background: var(--board-chrome);
+  backdrop-filter: blur(6px);
+  position: relative;
+  z-index: 2;
+}
+
+.wiki-wall-title {
+  color: var(--board-ink);
+  font-size: var(--font-md);
+  font-weight: var(--font-w-semi);
+}
+
+.wiki-wall-count {
+  color: var(--board-ink-2);
+  font-size: var(--font-xs);
+}
+
+.wiki-wall-btn {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--board-paper-edge);
+  border-radius: var(--radius-md);
+  background: var(--board-paper);
+  color: var(--board-ink);
+  font-size: var(--font-sm);
+  cursor: pointer;
+}
+
+.wiki-wall-btn.is-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.wiki-wall-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.wiki-wall-progress {
+  flex: none;
+  max-height: 220px;
+  overflow: auto;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--board-paper-edge);
+  background: var(--board-chrome);
+  font-size: var(--font-sm);
+  color: var(--board-ink);
+  position: relative;
+  z-index: 2;
+}
+
+.wiki-wall-progress p {
+  margin: 0;
+  padding: calc(var(--space-1) / 2) 0;
+}
+
+/* 进度区里的报错与上下几行同一条左缘、同一档行距;单独出现在桌面上时才自带留白 */
+.wiki-wall-progress .wiki-wall-error {
+  padding: calc(var(--space-1) / 2) 0;
+}
+
+.wiki-wall-progress ul {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wiki-wall-progress li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: calc(var(--space-1) / 2) 0;
+}
+
+.wiki-wall-line-status {
+  color: var(--board-ink-2);
+}
+
+.wiki-wall-error {
+  padding: var(--space-2) var(--space-4);
+  color: var(--bad, #b3261e);
+  font-size: var(--font-sm);
+}
+
+.wiki-wall-detail {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 320px;
+  padding: var(--space-4);
+  border-left: 1px solid var(--board-paper-edge);
+  background: var(--board-paper);
+  color: var(--board-ink);
+  box-shadow: -12px 0 28px -18px rgba(0, 0, 0, 0.45);
+  overflow: auto;
+  z-index: 5;
+}
+
+.wiki-wall-detail h3 {
+  margin: var(--space-1) 0 var(--space-2);
+  font-size: var(--font-ui-large);
+}
+
+.wiki-wall-detail-close {
+  float: right;
+  border: none;
+  background: none;
+  font-size: var(--font-lg);
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.wiki-wall-detail-kind,
+.wiki-wall-detail-topic {
+  color: var(--board-ink-2);
+  font-size: var(--font-xs);
+}
+
+.wiki-wall-detail-excerpt {
+  color: var(--board-ink);
+  font-size: var(--font-md);
+  line-height: 1.7;
+}
+
+.wiki-wall-detail-label {
+  margin-top: var(--space-3);
+  color: var(--board-ink-2);
+  font-size: var(--font-xs);
+  font-weight: var(--font-w-semi);
+}
+
+/* 关键文件:不带圆点缩进,与上下文字同一条左缘(侧栏的关键文件清单也是这样) */
+.wiki-wall-detail ul {
+  margin: var(--space-1) 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--font-sm);
+}
+
+.wiki-wall-detail li {
+  padding: calc(var(--space-1) / 2) 0;
+  overflow-wrap: anywhere;
+}
+
+.wiki-wall-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.wiki-wall-detail-note {
+  color: var(--board-ink-3);
+  font-size: var(--font-xs);
+  margin-top: var(--space-2);
+}

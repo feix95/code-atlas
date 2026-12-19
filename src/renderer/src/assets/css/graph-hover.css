@@ -23,6 +23,43 @@
   color: var(--muted-2);
 }
 
+/* 悬停提示框:补全被截断的名字 + 文件所属模块;磨砂半透明,与侧栏浮窗同一套观感 */
+.graph-node-tip {
+  position: absolute;
+  z-index: var(--z-float);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 20rem;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--surface) 68%, transparent);
+  box-shadow: var(--shadow-pop);
+  backdrop-filter: blur(0.5rem) saturate(1.2);
+  color: var(--text);
+  font-size: var(--font-sm);
+  line-height: 1.4;
+  opacity: 0;
+  transition: opacity var(--dur-2) ease;
+  pointer-events: none;
+}
+
+.graph-node-tip.is-shown {
+  opacity: 1;
+}
+
+.graph-node-tip-name,
+.graph-node-tip-sub {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.graph-node-tip-sub {
+  color: var(--muted);
+}
+
 .graph-color-picker {
   position: absolute;
   z-index: var(--z-popover);
@@ -36,6 +73,10 @@
   box-shadow: var(--shadow-sm);
   color: var(--text);
   font-size: var(--font-sm);
+}
+
+.graph-color-picker-fixed {
+  position: fixed;
 }
 
 .graph-color-title {

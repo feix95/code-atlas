@@ -13,12 +13,20 @@ const HEAD_ICON_SIZE = 14
 /** 分割条上方向键一步挪多少(px):与左栏宽度的分割条同档 */
 const SASH_STEP = 24
 
+/** 停靠块参与分高度的那层容器:图谱详情经 display:contents 的槽位画进来,槽位量不出高度,往上找第一个有盒子的父级 */
+function dockRoomOf(section: HTMLElement): number {
+  let el: HTMLElement | null = section.parentElement
+  while (el && el.clientHeight <= 0) el = el.parentElement
+  return el?.clientHeight ?? 0
+}
+
 export function SidebarDockSection({
   title,
   label,
   undockLabel,
   onUndock,
   onClose,
+  head,
   children
 }: {
   /** 标题条上的名字,也是拖出左栏时小牌上的字 */
@@ -30,6 +38,8 @@ export function SidebarDockSection({
   onUndock: () => void
   /** 传了就在放回钮右边多一颗关闭钮 */
   onClose?: () => void
+  /** 自定义标题条内容:传了就不再画默认的标题与放回/关闭钮,放回钮由它自己画;拖动仍归外壳 */
+  head?: React.ReactNode
   /** 正文:自己滚,撑满标题条以下的高度 */
   children: React.ReactNode
 }): React.JSX.Element {
@@ -59,8 +69,9 @@ export function SidebarDockSection({
   function onSashDown(e: React.PointerEvent<HTMLDivElement>): void {
     if (e.button !== 0) return
     const section = sectionRef.current
-    const room = section?.parentElement?.clientHeight ?? 0
-    if (!section || room <= 0) return
+    if (!section) return
+    const room = dockRoomOf(section)
+    if (room <= 0) return
     e.preventDefault()
     const start = section.getBoundingClientRect().height
     sashRef.current = {
@@ -110,8 +121,9 @@ export function SidebarDockSection({
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
     e.preventDefault()
     const section = sectionRef.current
-    const room = section?.parentElement?.clientHeight ?? 0
-    if (!section || room <= 0) return
+    if (!section) return
+    const room = dockRoomOf(section)
+    if (room <= 0) return
     const moved = section.offsetHeight + (e.key === 'ArrowUp' ? SASH_STEP : -SASH_STEP)
     const next = clampDockRatio(moved / room, room)
     setRatio(next)
@@ -156,6 +168,15 @@ export function SidebarDockSection({
     if (back) onUndock()
   }
 
+  const headClass = `sidebar-dock-head${head === undefined ? '' : ' is-custom'}${dragging ? ' is-dragging' : ''}`
+  const headHandlers = {
+    onPointerDown,
+    onPointerMove,
+    onPointerUp: (e: React.PointerEvent<HTMLElement>) => finish(e, true),
+    onPointerCancel: (e: React.PointerEvent<HTMLElement>) => finish(e, false),
+    onLostPointerCapture: (e: React.PointerEvent<HTMLElement>) => finish(e, false)
+  }
+
   return (
     <>
       <div
@@ -177,38 +198,37 @@ export function SidebarDockSection({
         style={ratio === null ? undefined : { height: `${ratio * 100}%` }}
         aria-label={label}
       >
-        <header
-          className={`sidebar-dock-head${dragging ? ' is-dragging' : ''}`}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={(e) => finish(e, true)}
-          onPointerCancel={(e) => finish(e, false)}
-          onLostPointerCapture={(e) => finish(e, false)}
-        >
-          <span className="sidebar-dock-title">{title}</span>
-          <button
-            type="button"
-            className="sidebar-dock-undock"
-            aria-label={undockLabel}
-            data-tip="放回浮窗"
-            data-tip-side="top"
-            onClick={onUndock}
-          >
-            <TreeIcon name="appWindow" size={HEAD_ICON_SIZE} mono />
-          </button>
-          {onClose && (
+        {head === undefined ? (
+          <header className={headClass} {...headHandlers}>
+            <span className="sidebar-dock-title">{title}</span>
             <button
               type="button"
-              className="sidebar-dock-close"
-              aria-label="关闭详情"
-              data-tip="关闭详情"
+              className="sidebar-dock-undock"
+              aria-label={undockLabel}
+              data-tip="放回浮窗"
               data-tip-side="top"
-              onClick={onClose}
+              onClick={onUndock}
             >
-              <TreeIcon name="x" size={HEAD_ICON_SIZE} mono />
+              <TreeIcon name="appWindow" size={HEAD_ICON_SIZE} mono />
             </button>
-          )}
-        </header>
+            {onClose && (
+              <button
+                type="button"
+                className="sidebar-dock-close"
+                aria-label="关闭详情"
+                data-tip="关闭详情"
+                data-tip-side="top"
+                onClick={onClose}
+              >
+                <TreeIcon name="x" size={HEAD_ICON_SIZE} mono />
+              </button>
+            )}
+          </header>
+        ) : (
+          <div className={headClass} {...headHandlers}>
+            {head}
+          </div>
+        )}
         {children}
       </section>
       {ghost &&
