@@ -158,6 +158,7 @@
     "vite": "^7.3.7"
   },
   "overrides": {
+    "tar": "^8.1.10",
     "zod": "^4.6.6"
   },
   "lint-staged": {
